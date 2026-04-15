@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dry Fly — Pixel Fishing Game | Sutton Spotts</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#0a1a0f; font-family:'Courier New',monospace; display:flex; flex-direction:column; align-items:center; min-height:100vh; }
+
+  #topnav {
+    width:100%; background:#0f2015; padding:10px 24px;
+    display:flex; align-items:center; justify-content:space-between;
+  }
+  #topnav a { color:#a0d0a0; text-decoration:none; font-size:0.85rem; margin-left:16px; }
+  #topnav a:first-child { color:#fff; font-weight:bold; font-size:1rem; margin-left:0; }
+
+  #game-wrap {
+    display:flex; flex-direction:column; align-items:center;
+    padding:20px 10px 30px;
+  }
+  h1 { color:#7bc47f; font-size:1.1rem; letter-spacing:3px; margin-bottom:12px; text-transform:uppercase; }
+
+  #hud {
+    display:flex; gap:30px; align-items:center;
+    margin-bottom:10px; color:#c8f0c8; font-size:0.95rem; letter-spacing:1px;
+  }
+  #hud span { background:#0f2015; padding:5px 14px; border:1px solid #2a5a2a; border-radius:2px; }
+  #castBtn {
+    background:#1a3a2a; color:#7bc47f; border:2px solid #3a7a4a;
+    padding:8px 22px; font-family:'Courier New',monospace; font-size:0.9rem;
+    letter-spacing:2px; cursor:pointer; text-transform:uppercase;
+    transition:background 0.15s;
+  }
+  #castBtn:hover  { background:#2a5a3a; }
+  #castBtn:active { background:#3a7a4a; }
+  #castBtn:disabled { opacity:0.4; cursor:default; }
+
+  canvas {
+    display:block;
+    border:3px solid #2a5a2a;
+    image-rendering:pixelated;
+    image-rendering:crisp-edges;
+    cursor:crosshair;
+  }
+  #instructions {
+    margin-top:10px; color:#5a8a5a; font-size:0.78rem;
+    letter-spacing:1px; text-align:center; line-height:1.8;
+  }
+</style>
+</head>
+<body>
+
+<nav id="topnav">
+  <a href="index.html">Sutton Spotts</a>
+  <div>
+    <a href="flyfishing.html">Fly Fishing</a>
+    <a href="resume.html">Resume</a>
+    <a href="index.html">Home</a>
+  </div>
+</nav>
+
+<div id="game-wrap">
+  <h1>&#9660; Dry Fly &#9660;</h1>
+  <div id="hud">
+    <span>SCORE <span id="scoreEl">0</span></span>
+    <button id="castBtn">CAST [SPACE]</button>
+    <span>BEST <span id="bestEl">0</span></span>
+  </div>
+  <canvas id="gc" width="800" height="400"></canvas>
+  <div id="instructions">
+    SPACE / CAST button = cast the fly &nbsp;|&nbsp; CLICK anywhere = set the hook when a fish rises
+  </div>
+</div>
+
+<script>
+// ============================================================
+//  DRY FLY — Pixel Fly Fishing Game
+// ============================================================
+
+// --- SETUP ---
+const canvas = document.getElementById('gc');
+const ctx    = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+
+const W = canvas.width;   // 800
+const H = canvas.height;  // 400
+
+// Scene geometry
+const BANK_Y  = 170;       // top of near bank (grass)
+const WATER_Y = 190;       // water surface
+const SKY_H   = BANK_Y;
+
+// --- COLORS ---
+const C = {
+  skyTop:     '#5ba3d9', skyBot:    '#9fcfe8',
+  sunYellow:  '#ffe87a',
+  mtnFar:     '#7a9aaa', mtnNear:   '#4a7a5a',
+  grass:      '#4a8a48', grassDark: '#2d6030',
+  dirt:       '#7a5a3a',
+  waterSurf:  '#3a78c8', waterMid:  '#2a5aa0',
+  waterDeep:  '#152848', waterLine: '#5a98e8',
+  treeTrunk:  '#5a3a18', treeGreen: '#2a6a2a', treeDark: '#1a4a1a',
+  rodDark:    '#3a1808', rodLight:  '#7a3a10',
+  skin:       '#f0b880', hatBrown:  '#7a5030',
+  vestGreen:  '#3a6a48', waderGray: '#3a4858',
+  bootDark:   '#2a1808',
+  fishOrange: '#c86020', fishBelly: '#f0c060',
+  fishDark:   '#804010', fishSpot:  '#5a2808',
+  flyBody:    '#e8d890', flyWing:   '#d0eaff',
+  lineColor:  '#c8c8c8',
+  splash1:    '#88bbff', splash2:   '#b0d8ff',
+  hookFlash:  '#ffe040', hookRed:   '#ff4444',
+  white:      '#ffffff', black:     '#000000',
+  uiBg:       'rgba(0,0,0,0.55)',
+};
+
+// --- TROUT PIXEL SPRITE (12 wide × 6 tall, facing right) ---
+// 0=empty 1=body 2=belly 3=fin/tail 4=spot 5=eye
+const TROUT = [
+  [0,0,0,0,0,3,0,0,0,0,0,0],
+  [0,3,0,1,1,1,1,1,1,1,0,0],
+  [3,3,2,1,1,4,1,1,1,1,5,0],
+  [3,3,2,1,1,1,1,4,1,1,0,0],
+  [0,3,0,1,1,1,1,1,1,1,0,0],
+  [0,0,0,0,0,3,0,0,0,0,0,0],
+];
+const TROUT_PAL = { 1:C.fishOrange, 2:C.fishBelly, 3:C.fishDark, 4:C.fishSpot, 5:C.white };
+
+// --- GAME STATE ---
+let state      = 'IDLE';
+// IDLE | CASTING | DRIFTING | RISING | HOOK_WINDOW | FIGHT | CAUGHT | MISSED
+
+let score      = 0;
+let best       = 0;
+let combo      = 0;
+let difficulty = 1;
+let catchCount = 0;
+
+// Timers (all in ms)
+let stateTimer  = 0;
+let biteDelay   = 0;
+let biteTimer   = 0;
+const CAST_DUR  = 550;    // ms for cast animation
+const FIGHT_DUR = 1800;   // ms for fight animation
+const RESULT_DUR= 1400;   // ms to show caught/missed
+
+// --- FLY OBJECT ---
+const fly = {
+  x: 200, y: WATER_Y + 2,
+  speed: 55,    // px/s drift
+  bobPhase: 0,
+  visible: false,
+};
+
+// --- ROD TIP (computed each frame) ---
+const rod = { tipX: 0, tipY: 0, castPhase: 0 };
+
+// --- RISING FISH ---
+let risingFish = null;
+
+// --- BACKGROUND FISH ---
+const bgFish = [];
+for (let i = 0; i < 5; i++) {
+  bgFish.push({
+    x: Math.random() * W,
+    y: WATER_Y + 50 + Math.random() * (H - WATER_Y - 80),
+    speed: (18 + Math.random() * 22) * (Math.random() < 0.5 ? 1 : -1),
+    pxSize: 2,
+    alpha: 0.25 + Math.random() * 0.2,
+    turnTimer: 1 + Math.random() * 3,
+  });
+}
+
+// --- SPLASH / RIPPLE EFFECTS ---
+let effects = [];  // { x, y, r, maxR, alpha, type:'ripple'|'splash' }
+
+// --- FLOATING MESSAGE ---
+let msg = { text:'', color:C.white, timer:0, duration:0, y: WATER_Y - 40 };
+
+// --- RIVER CURRENT LINES (pre-computed) ---
+const currents = [];
+for (let i = 0; i < 22; i++) {
+  currents.push({
+    y:      WATER_Y + 10 + Math.random() * (H - WATER_Y - 20),
+    baseX:  Math.random() * W,
+    len:    25 + Math.random() * 55,
+    speed:  22 + Math.random() * 28,
+  });
+}
+
+// ============================================================
+//  DRAWING FUNCTIONS
+// ============================================================
+
+function drawBackground(dt) {
+  // Sky gradient
+  const skyGrad = ctx.createLinearGradient(0,0,0,BANK_Y);
+  skyGrad.addColorStop(0, C.skyTop);
+  skyGrad.addColorStop(1, C.skyBot);
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, W, BANK_Y);
+
+  // Distant mountains
+  ctx.fillStyle = C.mtnFar;
+  ctx.beginPath();
+  ctx.moveTo(0, BANK_Y);
+  ctx.lineTo(0, BANK_Y - 55); ctx.lineTo(80, BANK_Y - 90);
+  ctx.lineTo(160, BANK_Y - 60); ctx.lineTo(260, BANK_Y - 100);
+  ctx.lineTo(380, BANK_Y - 75); ctx.lineTo(480, BANK_Y - 95);
+  ctx.lineTo(600, BANK_Y - 65); ctx.lineTo(700, BANK_Y - 85);
+  ctx.lineTo(800, BANK_Y - 50); ctx.lineTo(800, BANK_Y);
+  ctx.fill();
+
+  // Nearer treeline
+  ctx.fillStyle = C.mtnNear;
+  ctx.beginPath();
+  ctx.moveTo(0, BANK_Y);
+  ctx.lineTo(0, BANK_Y - 35); ctx.lineTo(50, BANK_Y - 52);
+  ctx.lineTo(110, BANK_Y - 38); ctx.lineTo(180, BANK_Y - 58);
+  ctx.lineTo(260, BANK_Y - 42); ctx.lineTo(340, BANK_Y - 60);
+  ctx.lineTo(420, BANK_Y - 44); ctx.lineTo(500, BANK_Y - 55);
+  ctx.lineTo(600, BANK_Y - 40); ctx.lineTo(680, BANK_Y - 52);
+  ctx.lineTo(760, BANK_Y - 38); ctx.lineTo(800, BANK_Y - 45);
+  ctx.lineTo(800, BANK_Y);
+  ctx.fill();
+
+  // Near bank / grass
+  ctx.fillStyle = C.grass;
+  ctx.fillRect(0, BANK_Y, W, WATER_Y - BANK_Y);
+
+  // Grass detail (darker stripe)
+  ctx.fillStyle = C.grassDark;
+  ctx.fillRect(0, WATER_Y - 8, W, 8);
+
+  // Dirt edge
+  ctx.fillStyle = C.dirt;
+  ctx.fillRect(0, WATER_Y - 3, W, 3);
+
+  // --- RIVER ---
+  const riverH = H - WATER_Y;
+  const waterGrad = ctx.createLinearGradient(0, WATER_Y, 0, H);
+  waterGrad.addColorStop(0,   C.waterSurf);
+  waterGrad.addColorStop(0.3, C.waterMid);
+  waterGrad.addColorStop(1,   C.waterDeep);
+  ctx.fillStyle = waterGrad;
+  ctx.fillRect(0, WATER_Y, W, riverH);
+
+  // River current lines (scroll with time)
+  ctx.save();
+  ctx.globalAlpha = 0.22;
+  ctx.strokeStyle = C.waterLine;
+  ctx.lineWidth   = 1;
+  currents.forEach(c => {
+    const x = ((c.baseX + Date.now() * 0.001 * c.speed) % (W + c.len)) - c.len;
+    ctx.beginPath();
+    ctx.moveTo(x, c.y);
+    ctx.lineTo(x + c.len, c.y);
+    ctx.stroke();
+  });
+  ctx.restore();
+
+  // Surface glint
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.strokeStyle = '#a0ccff';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < 8; i++) {
+    const gx = ((i * 97 + Date.now() * 0.03) % (W + 40)) - 40;
+    ctx.beginPath();
+    ctx.moveTo(gx, WATER_Y + 1);
+    ctx.lineTo(gx + 18, WATER_Y + 1);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// Draw a trout sprite
+function drawTrout(cx, cy, pxSize, facingRight, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha != null ? alpha : 1;
+  const cols = TROUT[0].length;
+  const rows = TROUT.length;
+  TROUT.forEach((row, ry) => {
+    row.forEach((val, rx) => {
+      if (!val) return;
+      ctx.fillStyle = TROUT_PAL[val];
+      const drawX = facingRight
+        ? cx - Math.floor(cols / 2) * pxSize + rx * pxSize
+        : cx + Math.floor(cols / 2) * pxSize - rx * pxSize - pxSize;
+      const drawY = cy - Math.floor(rows / 2) * pxSize + ry * pxSize;
+      ctx.fillRect(drawX, drawY, pxSize, pxSize);
+    });
+  });
+  ctx.restore();
+}
+
+function drawFisherman() {
+  const fx = 72;
+  const fy = WATER_Y;   // feet level
+
+  // Boots
+  ctx.fillStyle = C.bootDark;
+  ctx.fillRect(fx - 9, fy - 7, 9, 7);
+  ctx.fillRect(fx + 1, fy - 7, 9, 7);
+
+  // Waders
+  ctx.fillStyle = C.waderGray;
+  ctx.fillRect(fx - 8, fy - 22, 7, 15);
+  ctx.fillRect(fx + 1, fy - 22, 7, 15);
+
+  // Vest body
+  ctx.fillStyle = C.vestGreen;
+  ctx.fillRect(fx - 9, fy - 40, 19, 19);
+
+  // Head
+  ctx.fillStyle = C.skin;
+  ctx.fillRect(fx - 5, fy - 52, 12, 13);
+
+  // Eye
+  ctx.fillStyle = C.black;
+  ctx.fillRect(fx + 2, fy - 48, 2, 2);
+
+  // Hat brim + crown
+  ctx.fillStyle = C.hatBrown;
+  ctx.fillRect(fx - 8, fy - 54, 18, 3);
+  ctx.fillRect(fx - 5, fy - 63, 13, 10);
+
+  // Casting arm & rod
+  const cp = rod.castPhase;                         // 0–1 (0=rest, peaks at 0.5 backcast, 1=forward)
+  const swing = Math.sin(cp * Math.PI) * 0.55;      // rod sweeps back then forward
+  const armAngle = -Math.PI * 0.38 - swing;
+
+  const shX = fx + 8, shY = fy - 35;
+  const handX = shX + Math.cos(armAngle) * 26;
+  const handY = shY + Math.sin(armAngle) * 26;
+
+  // Arm
+  ctx.strokeStyle = C.skin;
+  ctx.lineWidth   = 5;
+  ctx.lineCap     = 'round';
+  ctx.beginPath(); ctx.moveTo(shX, shY); ctx.lineTo(handX, handY); ctx.stroke();
+
+  // Rod
+  const rodTipAngle = armAngle - 0.25;
+  rod.tipX = Math.round(handX + Math.cos(rodTipAngle) * 62);
+  rod.tipY = Math.round(handY + Math.sin(rodTipAngle) * 62);
+
+  ctx.lineWidth   = 3; ctx.strokeStyle = C.rodDark;
+  ctx.beginPath(); ctx.moveTo(handX, handY); ctx.lineTo(rod.tipX, rod.tipY); ctx.stroke();
+  ctx.lineWidth   = 2; ctx.strokeStyle = C.rodLight;
+  ctx.beginPath(); ctx.moveTo(handX, handY); ctx.lineTo(rod.tipX, rod.tipY); ctx.stroke();
+}
+
+function drawFishingLine() {
+  if (!fly.visible && state !== 'FIGHT' && state !== 'CAUGHT') return;
+  const tx = fly.visible ? fly.x : rod.tipX;
+  const ty = fly.visible ? fly.y : rod.tipY;
+  const cpx = (rod.tipX + tx) / 2;
+  const cpy = Math.min(rod.tipY, ty) - 18;
+  ctx.save();
+  ctx.strokeStyle = C.lineColor;
+  ctx.lineWidth   = 1;
+  ctx.globalAlpha = 0.7;
+  ctx.beginPath();
+  ctx.moveTo(rod.tipX, rod.tipY);
+  ctx.quadraticCurveTo(cpx, cpy, tx, ty);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawFly() {
+  if (!fly.visible) return;
+  const fx = Math.round(fly.x);
+  const fy = Math.round(fly.y);
+  // Wings
+  ctx.fillStyle = C.flyWing;
+  ctx.fillRect(fx - 5, fy - 4, 4, 3);
+  ctx.fillRect(fx + 1, fy - 4, 4, 3);
+  // Body
+  ctx.fillStyle = C.flyBody;
+  ctx.fillRect(fx - 2, fy - 3, 4, 5);
+  // Hook glint
+  ctx.fillStyle = '#aaaaaa';
+  ctx.fillRect(fx - 1, fy + 2, 2, 2);
+}
+
+function drawBackgroundFish(dt) {
+  bgFish.forEach(f => {
+    // update
+    f.x += f.speed * dt;
+    f.turnTimer -= dt;
+    if (f.turnTimer <= 0 || f.x < -60 || f.x > W + 60) {
+      f.speed *= -1;
+      f.x = Math.max(-20, Math.min(W + 20, f.x));
+      f.turnTimer = 2 + Math.random() * 4;
+    }
+    drawTrout(Math.round(f.x), Math.round(f.y), f.pxSize, f.speed > 0, f.alpha);
+  });
+}
+
+function drawRisingFish() {
+  if (!risingFish) return;
+  drawTrout(Math.round(risingFish.x), Math.round(risingFish.y), 4, risingFish.facingRight, 1);
+}
+
+function drawEffects(dt) {
+  effects = effects.filter(e => e.alpha > 0.02);
+  effects.forEach(e => {
+    e.r     += dt * 80;
+    e.alpha -= dt * 1.4;
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, e.alpha);
+    ctx.strokeStyle = e.type === 'splash' ? C.splash2 : C.splash1;
+    ctx.lineWidth   = e.type === 'splash' ? 2 : 1;
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, e.r, 0, Math.PI * 2);
+    ctx.stroke();
+    // second ring for splash
+    if (e.type === 'splash' && e.r > 8) {
+      ctx.globalAlpha *= 0.5;
+      ctx.beginPath();
+      ctx.arc(e.x, e.y, e.r * 0.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  });
+}
+
+function drawHookFlash() {
+  if (state !== 'HOOK_WINDOW') return;
+  const elapsed = stateTimer;
+  const hookWin = getHookWindow();
+  const progress = elapsed / hookWin;
+  const pulse = 0.5 + 0.5 * Math.sin(elapsed * 0.025);
+
+  // Pulsing ring around fly position
+  ctx.save();
+  ctx.globalAlpha = (1 - progress) * (0.5 + 0.5 * pulse);
+  ctx.strokeStyle = C.hookFlash;
+  ctx.lineWidth   = 3;
+  ctx.beginPath();
+  ctx.arc(fly.x, fly.y, 18 + pulse * 8, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // "SET THE HOOK!" text
+  const alpha = 0.7 + 0.3 * pulse;
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font      = 'bold 22px "Courier New"';
+  ctx.fillStyle = C.hookFlash;
+  ctx.textAlign = 'center';
+  ctx.fillText('SET THE HOOK!', W / 2, WATER_Y - 22);
+  ctx.restore();
+}
+
+function drawHUD() {
+  // State hint at bottom
+  let hint = '';
+  if (state === 'IDLE')    hint = 'Press SPACE or CAST to cast your fly';
+  if (state === 'CASTING') hint = 'Casting...';
+  if (state === 'DRIFTING') hint = 'Watch the fly... wait for a rise';
+
+  if (hint) {
+    ctx.save();
+    ctx.fillStyle = C.uiBg;
+    ctx.fillRect(0, H - 30, W, 30);
+    ctx.font      = '13px "Courier New"';
+    ctx.fillStyle = '#a0c0a0';
+    ctx.textAlign = 'center';
+    ctx.fillText(hint, W / 2, H - 11);
+    ctx.restore();
+  }
+
+  // Combo indicator
+  if (combo >= 2) {
+    ctx.save();
+    ctx.font      = 'bold 14px "Courier New"';
+    ctx.fillStyle = '#ffe060';
+    ctx.textAlign = 'left';
+    ctx.fillText('COMBO x' + combo + '!', 14, H - 38);
+    ctx.restore();
+  }
+}
+
+function drawMessage() {
+  if (msg.timer <= 0) return;
+  const alpha = Math.min(1, msg.timer / 200);
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font        = 'bold 28px "Courier New"';
+  ctx.textAlign   = 'center';
+  ctx.fillStyle   = msg.color;
+  ctx.fillText(msg.text, W / 2, msg.y);
+  ctx.restore();
+}
+
+// ============================================================
+//  GAME LOGIC
+// ============================================================
+
+function getHookWindow() {
+  // Starts at 680ms, shrinks by 35ms per difficulty level (min 260ms)
+  return Math.max(260, 680 - (difficulty - 1) * 35);
+}
+
+function spawnEffect(x, y, type) {
+  effects.push({ x, y, r: 2, alpha: 1, type: type || 'ripple' });
+  if (type === 'splash') {
+    effects.push({ x: x - 8, y, r: 1, alpha: 0.8, type: 'ripple' });
+    effects.push({ x: x + 8, y, r: 1, alpha: 0.8, type: 'ripple' });
+  }
+}
+
+function showMsg(text, color, duration) {
+  msg.text     = text;
+  msg.color    = color || C.white;
+  msg.timer    = duration || 1200;
+  msg.duration = msg.timer;
+  msg.y        = WATER_Y - 40;
+}
+
+function cast() {
+  if (state !== 'IDLE') return;
+  state      = 'CASTING';
+  stateTimer = 0;
+  rod.castPhase = 0;
+  fly.visible   = false;
+}
+
+function setHook() {
+  if (state !== 'HOOK_WINDOW') return;
+  state      = 'FIGHT';
+  stateTimer = 0;
+  spawnEffect(fly.x, fly.y, 'splash');
+  showMsg('HOOKED!', C.hookFlash, 800);
+}
+
+// ============================================================
+//  UPDATE (called each frame, dt = seconds)
+// ============================================================
+
+function update(dt) {
+  stateTimer += dt * 1000; // convert to ms
+  if (msg.timer > 0) msg.timer -= dt * 1000;
+
+  switch (state) {
+
+    case 'CASTING': {
+      // Cast animation over CAST_DUR ms
+      rod.castPhase = stateTimer / CAST_DUR;
+      if (stateTimer >= CAST_DUR) {
+        // Fly lands
+        fly.x       = 210 + Math.random() * 40;
+        fly.y       = WATER_Y + 3;
+        fly.bobPhase= 0;
+        fly.visible = true;
+        fly.speed   = 50 + difficulty * 6;
+        // Random bite delay: 1.8s–5.5s, faster at higher difficulty
+        biteDelay = (1800 + Math.random() * 3700) / Math.sqrt(difficulty);
+        biteTimer = 0;
+        spawnEffect(fly.x, fly.y, 'splash');
+        rod.castPhase = 1; // forward position
+        state      = 'DRIFTING';
+        stateTimer = 0;
+      }
+      break;
+    }
+
+    case 'DRIFTING': {
+      // Drift fly downstream
+      fly.x += fly.speed * dt;
+      fly.bobPhase += dt * 3.5;
+      fly.y = WATER_Y + 3 + Math.sin(fly.bobPhase) * 1.5;
+
+      // Ambient ripple on fly occasionally
+      if (Math.random() < dt * 0.8) {
+        spawnEffect(fly.x, fly.y + 2, 'ripple');
+      }
+
+      // Fly drifted off screen → recast
+      if (fly.x > W - 30) {
+        fly.visible = false;
+        showMsg('Fly drifted off — recast!', '#88aaff', 1200);
+        state      = 'IDLE';
+        stateTimer = 0;
+        combo      = 0;
+        break;
+      }
+
+      // Bite timer
+      biteTimer += dt * 1000;
+      if (biteTimer >= biteDelay) {
+        // Spawn rising fish
+        risingFish = {
+          x:           fly.x + (Math.random() * 40 - 20),
+          y:           WATER_Y + 80 + Math.random() * 120,
+          targetY:     WATER_Y + 6,
+          speed:       (90 + difficulty * 18),
+          facingRight: Math.random() < 0.5,
+          pxSize:      4,
+        };
+        state      = 'RISING';
+        stateTimer = 0;
+      }
+      break;
+    }
+
+    case 'RISING': {
+      if (!risingFish) break;
+      // Fish rises toward fly
+      risingFish.x += (fly.x - risingFish.x) * dt * 3; // track fly x
+      risingFish.y -= risingFish.speed * dt;
+
+      if (risingFish.y <= risingFish.targetY) {
+        // BITE
+        risingFish.y = risingFish.targetY;
+        fly.visible  = false;
+        spawnEffect(fly.x, fly.y, 'splash');
+        spawnEffect(fly.x + 6, fly.y - 2, 'splash');
+        state      = 'HOOK_WINDOW';
+        stateTimer = 0;
+      }
+      break;
+    }
+
+    case 'HOOK_WINDOW': {
+      if (stateTimer >= getHookWindow()) {
+        // Missed — window expired
+        risingFish = null;
+        fly.visible= false;
+        combo      = 0;
+        showMsg('Too slow! Missed!', C.hookRed, 1200);
+        state      = 'MISSED';
+        stateTimer = 0;
+      }
+      break;
+    }
+
+    case 'FIGHT': {
+      // Animate fish jumping
+      if (risingFish) {
+        const progress = stateTimer / FIGHT_DUR;
+        const arc = Math.sin(progress * Math.PI);
+        risingFish.y = WATER_Y + 6 - arc * 55;     // arc up out of water
+        risingFish.x += dt * 60 * (risingFish.facingRight ? 1 : -1);
+        if (Math.random() < dt * 3) spawnEffect(risingFish.x, WATER_Y + 4, 'splash');
+      }
+      if (stateTimer >= FIGHT_DUR) {
+        // Caught!
+        combo++;
+        catchCount++;
+        if (catchCount % 3 === 0) difficulty = Math.min(difficulty + 1, 10);
+        const pts    = 10 * combo * difficulty;
+        score       += pts;
+        best         = Math.max(best, score);
+        document.getElementById('scoreEl').textContent = score;
+        document.getElementById('bestEl').textContent  = best;
+        const msg2 = combo >= 3 ? `CATCH x${combo}!! +${pts}` : `CAUGHT! +${pts}`;
+        showMsg(msg2, combo >= 3 ? '#ffe060' : '#88ff88', 1400);
+        risingFish = null;
+        fly.visible= false;
+        state      = 'CAUGHT';
+        stateTimer = 0;
+      }
+      break;
+    }
+
+    case 'CAUGHT':
+    case 'MISSED': {
+      if (stateTimer >= RESULT_DUR) {
+        risingFish = null;
+        state      = 'IDLE';
+        stateTimer = 0;
+        rod.castPhase = 0;
+      }
+      break;
+    }
+  }
+
+  drawEffects(dt);
+}
+
+// ============================================================
+//  RENDER
+// ============================================================
+
+function render(dt) {
+  drawBackground(dt);
+  drawBackgroundFish(dt);
+  drawRisingFish();
+  drawFishingLine();
+  drawFly();
+  drawFisherman();
+  drawEffects(0); // effects already updated, just draw leftovers
+  drawHookFlash();
+  drawHUD();
+  drawMessage();
+}
+
+// ============================================================
+//  MAIN LOOP
+// ============================================================
+
+let lastTime = 0;
+function gameLoop(ts) {
+  const dt = Math.min((ts - lastTime) / 1000, 0.05); // cap dt at 50ms
+  lastTime = ts;
+
+  ctx.clearRect(0, 0, W, H);
+  update(dt);
+  render(dt);
+
+  requestAnimationFrame(gameLoop);
+}
+
+// ============================================================
+//  INPUT
+// ============================================================
+
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); cast(); }
+});
+
+canvas.addEventListener('click', () => {
+  if (state === 'HOOK_WINDOW') setHook();
+  else if (state === 'IDLE')   cast();
+});
+
+document.getElementById('castBtn').addEventListener('click', () => cast());
+
+// Disable cast button when not idle
+setInterval(() => {
+  const btn = document.getElementById('castBtn');
+  btn.disabled = (state !== 'IDLE');
+}, 100);
+
+// ============================================================
+//  START
+// ============================================================
+
+requestAnimationFrame(ts => { lastTime = ts; gameLoop(ts); });
+</script>
+</body>
+</html>
